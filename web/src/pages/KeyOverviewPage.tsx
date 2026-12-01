@@ -4,8 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError, fetchKeyOverview, fetchKeyOverviewRealtime, isCostsBusy, isUsageRangeBoundsConflict } from '@/lib/api';
 import type { AuthSessionAPIKeySummary, OverviewRealtimeBlock, OverviewRealtimeWindow, UsageCustomRange, UsageOverviewResponse, UsageTimeRange } from '@/lib/types';
-import { KeyViewerShell } from '@/features/key-viewer/KeyViewerShell';
-import type { KeyViewerPath } from '@/features/key-viewer/navigation';
+import { KeyViewerShell, type KeyViewerPageProps } from '@/features/key-viewer/KeyViewerShell';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { buildUsageStatsQueryKey, useThemeStore } from '@/stores';
 import {
@@ -22,8 +21,8 @@ import type { UsageOverviewPayload } from '@/components/usage/hooks/useUsageData
 import { getCurrentOverviewUsage, getDailyAverageCardUsage, getOverviewDisplayLoading, isDailyAverageRange } from '@/utils/usage/overview';
 import { clampStoredUsageRangeStateToCurrentBounds, resolveUsageRangeRecoveryTimeZone, type StoredUsageRangeState } from '@/utils/usage/customRange';
 import { buildUsageRangeQuery } from '@/utils/usage/rangeQuery';
+import { InlineNotice } from '@/components/ui/InlineNotice';
 import { loadKeyViewerTimeRange, persistKeyViewerTimeRange } from '@/features/key-viewer/timeRange';
-import styles from '@/features/key-viewer/KeyViewerShell.module.scss';
 
 const OVERVIEW_REALTIME_WINDOW_STORAGE_KEY = 'cli-proxy-usage-overview-realtime-window-v1';
 const DEFAULT_REALTIME_WINDOW: OverviewRealtimeWindow = '15m';
@@ -132,14 +131,11 @@ export const scheduleKeyOverviewAutoRefresh = ({
   };
 };
 
-export interface KeyOverviewPageProps {
+export interface KeyOverviewPageProps extends KeyViewerPageProps {
   page?: 'overview' | 'realtime';
-  apiKey?: AuthSessionAPIKeySummary;
-  onNavigate: (path: KeyViewerPath) => void;
-  onAuthRequired?: () => void;
 }
 
-export function KeyOverviewPage({ page = 'overview', apiKey, onNavigate, onAuthRequired }: KeyOverviewPageProps) {
+export function KeyOverviewPage({ page = 'overview', rankingEnabled, apiKey, onNavigate, onAuthRequired }: KeyOverviewPageProps) {
   const { t } = useTranslation();
   const isMobile = useMediaQuery('(max-width: 768px)');
   const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
@@ -397,6 +393,7 @@ export function KeyOverviewPage({ page = 'overview', apiKey, onNavigate, onAuthR
 
   return (
     <KeyViewerShell
+      rankingEnabled={rankingEnabled}
       activePage={page}
       apiKey={apiKey}
       loading={page === 'overview' && loading && !visibleUsage}
@@ -408,7 +405,7 @@ export function KeyOverviewPage({ page = 'overview', apiKey, onNavigate, onAuthR
       onAuthRequired={onAuthRequired}
     >
       {page === 'overview' && <>
-      {(displayError || displayComparisonsError) && <div className={styles.errorBox}>{displayError || displayComparisonsError}</div>}
+      {(displayError || displayComparisonsError) && <InlineNotice variant="danger">{displayError || displayComparisonsError}</InlineNotice>}
 
       <ChartLifecycleProvider queryKey={JSON.stringify([usageRangeQueryKey, apiKey?.id])} source={visibleUsage} refreshSignal={overviewChartRefresh}>
         <StatCards

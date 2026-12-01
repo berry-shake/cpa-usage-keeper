@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"cpa-usage-keeper/internal/entities"
-	"cpa-usage-keeper/internal/overview"
+	"cpa-usage-keeper/internal/repository/migration"
 	"cpa-usage-keeper/internal/timeutil"
 	sqlite "github.com/glebarez/go-sqlite"
 	"gorm.io/gorm"
@@ -42,10 +42,10 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
-		hour, day := overview.BucketKeysForEvent(entities.UsageEvent{Timestamp: timestamp})
-		bucket := hour.BucketStart
+		hour, day := migration.LegacyPricingOverviewBucketStarts(timestamp)
+		bucket := hour
 		if daily != 0 {
-			bucket = day.BucketStart
+			bucket = day
 		}
 		return bucket.UTC().Format(time.RFC3339Nano), nil
 	})
@@ -309,6 +309,7 @@ func pricingLegacyCostGroupsSQL(table string) string {
 		"SELECT * FROM expected UNION ALL SELECT * FROM stored ORDER BY " + strings.Join(positions, ", ") + ", " + strconv.Itoa(len(keys)+8)
 }
 
+// M6 对账的是 20261009 十维桶，即使完成后还会执行运行时六维合并。
 var pricingOverviewDimensions = []string{
 	"api_group_key", "model", "auth_index", "model_alias",
 	"service_tier", "response_service_tier", "reasoning_effort", "endpoint", "executor_type",
