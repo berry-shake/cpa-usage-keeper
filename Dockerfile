@@ -27,7 +27,8 @@ RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=$TARGETOS
 
 FROM alpine:3.24
 WORKDIR /
-RUN apk add --no-cache ca-certificates tzdata su-exec \
+RUN apk upgrade --no-cache \
+	&& apk add --no-cache ca-certificates tzdata su-exec \
 	&& addgroup -S app \
 	&& adduser -S -G app app \
 	&& mkdir -p /data \

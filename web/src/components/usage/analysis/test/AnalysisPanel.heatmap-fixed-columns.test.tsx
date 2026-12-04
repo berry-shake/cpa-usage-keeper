@@ -1,8 +1,12 @@
 // @vitest-environment happy-dom
 
-import React from 'react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import type { AnalysisResponse } from '@/lib/types';
+import styles from '../AnalysisPanel.module.scss';
 
 vi.mock('react-chartjs-2', () => ({
   Bar: () => React.createElement('div'),
@@ -20,7 +24,19 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-import { emptyAnalysis, renderAnalysisPanel } from './analysisFixtures';
+import { AnalysisTestPanel, emptyAnalysis, renderAnalysisPanel } from './analysisFixtures';
+
+const analysisPanelStyles = readFileSync(resolve(process.cwd(), 'src/components/usage/analysis/AnalysisPanel.module.scss'), 'utf8').replace(/\r\n/g, '\n');
+
+const styleRuleBlock = (selector: string) => {
+  const start = analysisPanelStyles.indexOf(selector);
+  expect(start).toBeGreaterThanOrEqual(0);
+  const open = analysisPanelStyles.indexOf('{', start);
+  const close = analysisPanelStyles.indexOf('\n}', open);
+  expect(open).toBeGreaterThanOrEqual(0);
+  expect(close).toBeGreaterThan(open);
+  return analysisPanelStyles.slice(open + 1, close);
+};
 
 const analysis: AnalysisResponse = {
   ...emptyAnalysis,
@@ -77,4 +93,50 @@ describe('AnalysisPanel heatmap columns', () => {
     ]);
   });
 
+  it('pins only the desktop key column footprint and preserves mobile scrolling and focus', () => {
+    const scroller = styleRuleBlock('.heatmapScroller');
+    expect(scroller).toContain('overflow-x: auto;');
+    expect(scroller).toContain('scrollbar-gutter: stable;');
+    expect(scroller).toMatch(/@include mobile\s*\{[\s\S]*?padding-bottom:\s*10px;/);
+    const keyColumn = styleRuleBlock('.heatmapKeyColumn');
+    expect(keyColumn).toContain('position: sticky;');
+    expect(keyColumn).toContain('left: 0;');
+    const mask = styleRuleBlock('.heatmapKeyColumn::before');
+    expect(mask).toContain('inset: 0;');
+    expect(mask).toContain('border-radius: inherit;');
+    expect(mask).toContain('background: inherit;');
+    expect(mask).not.toContain('var(--heatmap-grid-gap)');
+    expect(analysisPanelStyles).toMatch(/@include mobile\s*\{\s*\.heatmapKeyColumn\s*\{[^}]*position: static;/);
+    expect(analysisPanelStyles).toMatch(/@include mobile\s*\{\s*\.heatmapKeyColumn\s*\{[^}]*\}\s*\.heatmapKeyColumn::before\s*\{\s*content: none;/);
+    expect(styleRuleBlock('.heatmapRowLabel:focus-visible,')).toMatch(/box-shadow:/);
+  });
+
+  it('portals heatmapFloatingTooltip to document.body outside the animated heatmap section', async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<AnalysisTestPanel analysis={analysis} isDark />));
+      const cell = container.querySelector<HTMLElement>('[data-tooltip]')!;
+      expect(cell).not.toBeNull();
+      await act(async () => {
+        cell.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        cell.focus();
+      });
+      const tooltip = document.body.querySelector<HTMLElement>(`.${styles.heatmapFloatingTooltip}[role="tooltip"]`);
+      expect(tooltip).not.toBeNull();
+      expect(tooltip?.parentElement).toBe(document.body);
+      expect(container.contains(tooltip)).toBe(false);
+      expect(tooltip?.textContent).toContain('Primary Production Key');
+
+      await act(async () => {
+        cell.blur();
+      });
+      expect(document.body.querySelector(`.${styles.heatmapFloatingTooltip}`)).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
 });
