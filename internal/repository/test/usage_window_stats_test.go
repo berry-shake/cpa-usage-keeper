@@ -90,6 +90,9 @@ func TestUsageWindowStatsCalculatorSumsByModelKeyword(t *testing.T) {
 	if math.Abs(stats.Cost-wantCost) > 0.000000001 {
 		t.Fatalf("expected cost %.2f from fable-priced rows only, got %.8f", wantCost, stats.Cost)
 	}
+	if stats.CostAvailable {
+		t.Fatal("alias-only events with unavailable costs must remain unavailable")
+	}
 }
 
 func TestUsageWindowKeywordFiltersHourlyAndRawBoundaries(t *testing.T) {
@@ -97,17 +100,32 @@ func TestUsageWindowKeywordFiltersHourlyAndRawBoundaries(t *testing.T) {
 	start := time.Date(2026, 5, 25, 0, 30, 0, 0, time.UTC)
 	end := start.Add(8 * time.Hour)
 	alias := "Fable-Preview"
+	otherAlias := "Other-Preview"
+	firstFullHour := start.Truncate(time.Hour).Add(time.Hour)
+	rightBoundary := end.Truncate(time.Hour).Add(-time.Hour)
 	events := []entities.UsageEvent{
-		{AuthIndex: "auth-1", Model: "claude-fable-5", Timestamp: start.Add(10 * time.Minute), TotalTokens: 10, CostUSD: windowCostPtr(1), CostAvailable: windowAvailablePtr(true)},
-		{AuthIndex: "auth-1", Model: "custom-endpoint", ModelAlias: &alias, Timestamp: end.Add(-10 * time.Minute), TotalTokens: 20, CostUSD: windowCostPtr(2), CostAvailable: windowAvailablePtr(true)},
-		{AuthIndex: "auth-1", Model: "other", Timestamp: end.Add(-5 * time.Minute), TotalTokens: 900},
+		{AuthIndex: "auth-1", Model: "claude-fable-5", Timestamp: start, TotalTokens: 10, CostUSD: windowCostPtr(1), CostAvailable: windowAvailablePtr(true)},
+		{AuthIndex: "auth-1", Model: "custom-endpoint", ModelAlias: &alias, Timestamp: rightBoundary, TotalTokens: 20, CostUSD: windowCostPtr(2), CostAvailable: windowAvailablePtr(true)},
+		{AuthIndex: "auth-1", Model: "other", Timestamp: end.Add(-5 * time.Minute), TotalTokens: 900, CostUSD: windowCostPtr(90), CostAvailable: windowAvailablePtr(true)},
+		// The same real model has two aliases in a complete hour. Its hourly
+		// total cannot identify which alias matched the scoped quota.
+		{AuthIndex: "auth-1", Model: "custom-endpoint", ModelAlias: &alias, Timestamp: firstFullHour, TotalTokens: 10, CostUSD: windowCostPtr(1), CostAvailable: windowAvailablePtr(true)},
+		{AuthIndex: "auth-1", Model: "custom-endpoint", ModelAlias: &otherAlias, Timestamp: firstFullHour.Add(15 * time.Minute), TotalTokens: 900, CostUSD: windowCostPtr(90), CostAvailable: windowAvailablePtr(true)},
+		// This event is also represented by an hourly row; matching both its
+		// real model and alias must not add its raw amount a second time.
+		{EventKey: "keyword-middle-canonical", AuthIndex: "auth-1", Model: "claude-fable-5", ModelAlias: &alias, Timestamp: firstFullHour.Add(2*time.Hour + 10*time.Minute), TotalTokens: 20, CostUSD: windowCostPtr(2), CostAvailable: windowAvailablePtr(true)},
+		{AuthIndex: "auth-2", Model: "custom-endpoint", ModelAlias: &alias, Timestamp: firstFullHour, TotalTokens: 1000, CostUSD: windowCostPtr(100), CostAvailable: windowAvailablePtr(true)},
+		{AuthIndex: "auth-1", Model: "claude-fable-5", Timestamp: start.Add(-time.Nanosecond), TotalTokens: 1000, CostUSD: windowCostPtr(100), CostAvailable: windowAvailablePtr(true)},
+		{AuthIndex: "auth-1", Model: "claude-fable-5", Timestamp: end, TotalTokens: 1000, CostUSD: windowCostPtr(100), CostAvailable: windowAvailablePtr(true)},
 	}
 	if err := db.Create(&events).Error; err != nil {
 		t.Fatal(err)
 	}
 	hourly := []entities.UsageOverviewHourlyStat{
-		{AuthIndex: "auth-1", Model: "custom-endpoint", ModelAlias: alias, BucketStart: start.Truncate(time.Hour).Add(3 * time.Hour), TotalTokens: 30, CostUSD: windowCostPtr(3), UnavailableCostCount: windowUnavailablePtr(0)},
-		{AuthIndex: "auth-1", Model: "other", BucketStart: start.Truncate(time.Hour).Add(4 * time.Hour), TotalTokens: 900},
+		{AuthIndex: "auth-1", Model: "claude-fable-5", BucketStart: firstFullHour.Add(2 * time.Hour), TotalTokens: 20, CostUSD: windowCostPtr(2), UnavailableCostCount: windowUnavailablePtr(0)},
+		{AuthIndex: "auth-1", Model: "custom-endpoint", BucketStart: firstFullHour, TotalTokens: 910, CostUSD: windowCostPtr(91), UnavailableCostCount: windowUnavailablePtr(0)},
+		{AuthIndex: "auth-1", Model: "other", BucketStart: firstFullHour.Add(3 * time.Hour), TotalTokens: 900, CostUSD: windowCostPtr(90), UnavailableCostCount: windowUnavailablePtr(0)},
+		{AuthIndex: "auth-2", Model: "claude-fable-5", BucketStart: firstFullHour, TotalTokens: 1000, CostUSD: windowCostPtr(100), UnavailableCostCount: windowUnavailablePtr(0)},
 	}
 	if err := db.Create(&hourly).Error; err != nil {
 		t.Fatal(err)
@@ -121,6 +139,25 @@ func TestUsageWindowKeywordFiltersHourlyAndRawBoundaries(t *testing.T) {
 		if stats.Tokens != 60 || stats.Cost != 6 || !stats.CostAvailable {
 			t.Fatalf("keyword window lost a segment or leaked another model: %+v", stats)
 		}
+		other, err := calculator.SumByAuthIndexAndModelKeyword(context.Background(), "auth-1", "other", start, &end)
+		if err != nil || other.Tokens != 2700 || other.Cost != 270 || !other.CostAvailable {
+			t.Fatalf("previous keyword polluted the next query: %+v, %v", other, err)
+		}
+		all, err := calculator.SumByAuthIndex(context.Background(), "auth-1", start, &end)
+		if err != nil || all.Tokens != 2760 || all.Cost != 276 || !all.CostAvailable {
+			t.Fatalf("keyword query changed unfiltered usage: %+v, %v", all, err)
+		}
+		blank, err := calculator.SumByAuthIndexAndModelKeyword(context.Background(), "auth-1", " \t ", start, &end)
+		if err != nil || blank != all {
+			t.Fatalf("blank keyword must equal unfiltered usage: %+v != %+v, %v", blank, all, err)
+		}
+	}
+	if err := db.Where("event_key = ?", "keyword-middle-canonical").Delete(&entities.UsageEvent{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	stats, err := calculator.SumByAuthIndexAndModelKeyword(context.Background(), "auth-1", "fable", start, &end)
+	if err != nil || stats.Tokens != 60 || stats.Cost != 6 || !stats.CostAvailable {
+		t.Fatalf("real-model hourly usage must survive raw retention: %+v, %v", stats, err)
 	}
 }
 

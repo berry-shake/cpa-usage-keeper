@@ -553,6 +553,9 @@ func streamQuotaCyclePersistedUsageRead(
 	computed *QuotaCycleComputedUsage,
 	transitionIndices []int,
 ) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	spec, _ := lookupQuotaHistoryProvider(provider)
 	modelScoped := spec.ModelScoped
 
@@ -573,6 +576,12 @@ func streamQuotaCyclePersistedUsageRead(
 		return fmt.Errorf("stream quota cycle persisted usage: %w", err)
 	}
 	defer rows.Close()
+	// The pure-Go driver can finish a ready cursor without surfacing a
+	// concurrent cancellation in Rows.Err. Do not continue into another
+	// timezone range after the caller has canceled this read.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	var event codexQuotaEfficiencyUsageEventRow
 	var eventModel string
@@ -583,6 +592,9 @@ func streamQuotaCyclePersistedUsageRead(
 	transitionPos := 0
 
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if modelScoped {
 			if err := rows.Scan(
 				&eventModel, &storedTimestamp, &event.Failed, &event.InputTokens, &event.OutputTokens, &event.ReasoningTokens,
@@ -654,7 +666,7 @@ func streamQuotaCyclePersistedUsageRead(
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("iterate quota cycle persisted usage: %w", err)
 	}
-	return nil
+	return ctx.Err()
 }
 
 func addQuotaCycleUsageTotals(target *QuotaCycleUsageTotals, event codexQuotaEfficiencyUsageEventRow) error {

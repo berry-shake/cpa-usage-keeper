@@ -147,13 +147,13 @@ func TestPricingSyncIncludesInactiveConfiguredModels(t *testing.T) {
 	}
 }
 
-func TestPricingSyncLiteLLMRegionAliasesAndMissingMetadata(t *testing.T) {
+func TestPricingSyncLiteLLMRegionAliasesWithTrustedMetadata(t *testing.T) {
 	catalog := `{
-		"global.anthropic.claude-opus-4-7":{"mode":" CHAT ","input_cost_per_token":0.000005,"output_cost_per_token":0.000025,"cache_creation_input_token_cost":0.00000625},
-		"vertex_ai/gemini-1.5-pro":{"input_cost_per_token":0.00000125,"output_cost_per_token":0.00001},
-		"gpt-3.5-turbo":{"input_cost_per_token":0.000002,"output_cost_per_token":0.000004},
-		"sample_spec":{"input_cost_per_token":1,"output_cost_per_token":2},
-		"image":{"mode":"image_generation","input_cost_per_token":1,"output_cost_per_token":2}
+		"global.anthropic.claude-opus-4-7":{"litellm_provider":"bedrock","mode":" CHAT ","input_cost_per_token":0.000005,"output_cost_per_token":0.000025,"cache_creation_input_token_cost":0.00000625},
+		"vertex_ai/gemini-1.5-pro":{"litellm_provider":"vertex_ai","input_cost_per_token":0.00000125,"output_cost_per_token":0.00001},
+		"gpt-3.5-turbo":{"litellm_provider":"openai","input_cost_per_token":0.000002,"output_cost_per_token":0.000004},
+		"sample_spec":{"litellm_provider":"openai","input_cost_per_token":1,"output_cost_per_token":2},
+		"image":{"litellm_provider":"openai","mode":"image_generation","input_cost_per_token":1,"output_cost_per_token":2}
 	}`
 	result := previewReviewCatalog(t, "litellm", catalog, "claude-opus-4-7", "global.anthropic.claude-opus-4-7", "gemini-1.5-pro", "gpt-3.5-turbo", "sample_spec", "image")
 	if len(result.Matches) != 4 || len(result.UnmatchedModels) != 2 {
@@ -176,6 +176,21 @@ func TestPricingSyncLiteLLMRegionAliasesAndMissingMetadata(t *testing.T) {
 			if match.PricingStyle != "openai" || match.BasePrices.Input != 2 {
 				t.Fatalf("versioned OpenAI model changed identity: %+v", match)
 			}
+		}
+	}
+}
+
+func TestPricingSyncLiteLLMRejectsMissingProviderMetadata(t *testing.T) {
+	for _, fields := range []string{"", `"litellm_provider":"",`, `"litellm_provider":" ",`} {
+		catalog := fmt.Sprintf(`{
+			"global.anthropic.claude-opus-4-7":{%s"mode":"chat","input_cost_per_token":0.000005,"output_cost_per_token":0.000025},
+			"vertex_ai/gemini-1.5-pro":{%s"input_cost_per_token":0.00000125,"output_cost_per_token":0.00001},
+			"gpt-3.5-turbo":{%s"input_cost_per_token":0.000002,"output_cost_per_token":0.000004}
+		}`, fields, fields, fields)
+		result := previewReviewCatalog(t, "litellm", catalog,
+			"claude-opus-4-7", "global.anthropic.claude-opus-4-7", "gemini-1.5-pro", "gpt-3.5-turbo")
+		if len(result.Matches) != 0 || len(result.UnmatchedModels) != 4 {
+			t.Fatalf("model identity must not imply a trusted pricing provider: %+v", result)
 		}
 	}
 }

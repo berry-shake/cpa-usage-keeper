@@ -83,8 +83,8 @@ func (c *UsageWindowStatsCalculator) SumByAuthIndex(ctx context.Context, authInd
 	return usageWindowStatsFromStoredRows(rows)
 }
 
-// SumByAuthIndexAndModelKeyword preserves scoped quota matching while summing
-// persisted costs. Filter both raw and hourly sources before their model grouping.
+// SumByAuthIndexAndModelKeyword matches real models and event aliases while
+// preserving the six-dimensional hourly schema, which no longer stores aliases.
 func (c *UsageWindowStatsCalculator) SumByAuthIndexAndModelKeyword(ctx context.Context, authIndex string, modelKeyword string, start time.Time, end *time.Time) (UsageWindowStats, error) {
 	if c == nil || c.db == nil {
 		return UsageWindowStats{}, fmt.Errorf("usage window stats calculator is nil")
@@ -97,10 +97,8 @@ func (c *UsageWindowStatsCalculator) SumByAuthIndexAndModelKeyword(ctx context.C
 		ctx = context.Background()
 	}
 	queryDB := c.db.Clauses(dbresolver.Read).Session(&gorm.Session{Context: ctx})
-	if keyword := strings.ToLower(strings.TrimSpace(modelKeyword)); keyword != "" {
-		queryDB = queryDB.Where("(INSTR(LOWER(model), ?) > 0 OR INSTR(LOWER(COALESCE(model_alias, '')), ?) > 0)", keyword, keyword).Session(&gorm.Session{})
-	}
-	rows, err := loadUsageWindowStoredStats(queryDB, authIndex, start, end)
+	keyword := strings.ToLower(strings.TrimSpace(modelKeyword))
+	rows, err := loadUsageWindowStoredStatsWithModelKeyword(queryDB, authIndex, start, end, keyword)
 	if err != nil {
 		return UsageWindowStats{}, err
 	}
@@ -132,11 +130,15 @@ func (c *UsageWindowStatsCalculator) SumGroupsByAuthIndex(ctx context.Context, a
 
 // loadUsageWindowStoredStats 保持五小时阈值及原半开边界；未指定终点时继续只读 raw。
 func loadUsageWindowStoredStats(db *gorm.DB, authIndex string, start time.Time, end *time.Time) ([]usageWindowStoredStats, error) {
+	return loadUsageWindowStoredStatsWithModelKeyword(db, authIndex, start, end, "")
+}
+
+func loadUsageWindowStoredStatsWithModelKeyword(db *gorm.DB, authIndex string, start time.Time, end *time.Time, keyword string) ([]usageWindowStoredStats, error) {
 	if start.IsZero() || (end != nil && end.IsZero()) {
 		return nil, nil
 	}
 	if end == nil {
-		return sumRawUsageWindowStoredStats(db, authIndex, start, nil)
+		return sumRawUsageWindowStoredStats(usageWindowRawKeywordQuery(db, keyword, false), authIndex, start, nil)
 	}
 	windowStart := timeutil.NormalizeStorageTime(start)
 	windowEnd := timeutil.NormalizeStorageTime(*end)
@@ -144,13 +146,17 @@ func loadUsageWindowStoredStats(db *gorm.DB, authIndex string, start time.Time, 
 		return nil, nil
 	}
 	if windowEnd.Sub(windowStart) <= quotaWindowRawOnlyThreshold {
-		return sumRawUsageWindowStoredStats(db, authIndex, windowStart, &windowEnd)
+		return sumRawUsageWindowStoredStats(usageWindowRawKeywordQuery(db, keyword, false), authIndex, windowStart, &windowEnd)
 	}
-	return sumLongUsageWindowStoredStats(db, authIndex, windowStart, windowEnd)
+	return sumLongUsageWindowStoredStatsWithModelKeyword(db, authIndex, windowStart, windowEnd, keyword)
 }
 
 // sumLongUsageWindowStoredStats 保留左 raw、完整小时、保守右 raw 的互斥区间，避免迟到聚合与边界双计。
 func sumLongUsageWindowStoredStats(db *gorm.DB, authIndex string, start, end time.Time) ([]usageWindowStoredStats, error) {
+	return sumLongUsageWindowStoredStatsWithModelKeyword(db, authIndex, start, end, "")
+}
+
+func sumLongUsageWindowStoredStatsWithModelKeyword(db *gorm.DB, authIndex string, start, end time.Time, keyword string) ([]usageWindowStoredStats, error) {
 	leftEnd := ceilUsageWindowHour(start)
 	if end.Before(leftEnd) {
 		leftEnd = end
@@ -169,27 +175,51 @@ func sumLongUsageWindowStoredStats(db *gorm.DB, authIndex string, start, end tim
 	}
 	rows := make([]usageWindowStoredStats, 0)
 	if start.Before(leftEnd) {
-		left, err := sumRawUsageWindowStoredStats(db, authIndex, start, &leftEnd)
+		left, err := sumRawUsageWindowStoredStats(usageWindowRawKeywordQuery(db, keyword, false), authIndex, start, &leftEnd)
 		if err != nil {
 			return nil, fmt.Errorf("sum left raw usage window stats: %w", err)
 		}
 		rows = append(rows, left...)
 	}
 	if leftEnd.Before(rightStart) {
-		hourly, err := sumHourlyUsageWindowStoredStats(db, authIndex, leftEnd, rightStart)
+		hourlyDB := db.Session(&gorm.Session{})
+		if keyword != "" {
+			hourlyDB = hourlyDB.Where("INSTR(LOWER(model), ?) > 0", keyword)
+		}
+		hourly, err := sumHourlyUsageWindowStoredStats(hourlyDB, authIndex, leftEnd, rightStart)
 		if err != nil {
 			return nil, fmt.Errorf("sum hourly usage window stats: %w", err)
 		}
 		rows = append(rows, hourly...)
+		if keyword != "" {
+			// Hourly rows merge aliases. Only retained raw events can identify an
+			// alias-only match; exclude real-model matches already counted above.
+			aliasRows, err := sumRawUsageWindowStoredStats(usageWindowRawKeywordQuery(db, keyword, true), authIndex, leftEnd, &rightStart)
+			if err != nil {
+				return nil, fmt.Errorf("sum hourly-range alias usage window stats: %w", err)
+			}
+			rows = append(rows, aliasRows...)
+		}
 	}
 	if rightStart.Before(end) {
-		right, err := sumRawUsageWindowStoredStats(db, authIndex, rightStart, &end)
+		right, err := sumRawUsageWindowStoredStats(usageWindowRawKeywordQuery(db, keyword, false), authIndex, rightStart, &end)
 		if err != nil {
 			return nil, fmt.Errorf("sum right raw usage window stats: %w", err)
 		}
 		rows = append(rows, right...)
 	}
 	return rows, nil
+}
+
+func usageWindowRawKeywordQuery(db *gorm.DB, keyword string, aliasOnly bool) *gorm.DB {
+	query := db.Session(&gorm.Session{})
+	if keyword == "" {
+		return query
+	}
+	if aliasOnly {
+		return query.Where("INSTR(LOWER(model), ?) = 0 AND INSTR(LOWER(COALESCE(model_alias, '')), ?) > 0", keyword, keyword)
+	}
+	return query.Where("(INSTR(LOWER(model), ?) > 0 OR INSTR(LOWER(COALESCE(model_alias, '')), ?) > 0)", keyword, keyword)
 }
 
 // sumRawUsageWindowStoredStats 在 SQLite 按真实 model 汇总已存事件金额和可用性，不读取 payload。

@@ -42,7 +42,7 @@ func decodeLiteLLM(decoder *json.Decoder) ([]Entry, error) {
 		}
 		provider := liteLLMProviderID(model.Provider)
 		if provider == "" {
-			// 没有供应商元数据的旧目录仍可按模型身份匹配，不伪造官方供应商。
+			// 保留旧目录的模型元数据但不猜官方供应商；定价同步仍须通过可信来源门禁。
 			provider = "litellm"
 		}
 		// 部分目录条目仅提供 cache_hit；标准字段存在时保留其值，包括显式零价。
