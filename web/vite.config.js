@@ -12,6 +12,7 @@ function getApiProxyTarget(mode) {
 
 export default defineConfig(({ command, mode }) => ({
   base: './',
+  build: mode === 'demo' ? { outDir: 'dist-demo' } : undefined,
   plugins: [react()],
   resolve: {
     alias: {
