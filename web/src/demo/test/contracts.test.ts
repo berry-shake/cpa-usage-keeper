@@ -189,6 +189,7 @@ describe('demo endpoint contracts', () => {
       ['GET /usage/events/filters/sources', () => ['/usage/events/filters/sources']],
       ['GET /usage/events/live', () => ['/usage/events/live?range=today&page_size=10']],
       ['GET /usage/events', () => ['/usage/events?range=7d&page_size=10']],
+      ['GET /usage/credentials', () => ['/usage/credentials?range=7d']],
       ['GET /usage/identities/:param/errors', () => ['/usage/identities/codex-expired/errors?page_size=10']],
       ['GET /usage/identities', () => ['/usage/identities']],
       ['GET /usage/identities/:param', () => ['/usage/identities/codex-pro20']],
@@ -340,6 +341,10 @@ describe('demo endpoint contracts', () => {
       generated_at: '2026-11-13T12:00:00.000Z', timezone: 'UTC', items: [],
     })
     expect((await apiClient.fetchUsageEvents({ range: '7d' }, undefined, { pageSize: 20 })).events.length).toBeGreaterThan(0)
+    const credentialStats = await apiClient.fetchUsageCredentials({ range: '7d' })
+    expect(credentialStats.credentials.some(item => item.source_key?.startsWith('auth:'))).toBe(true)
+    expect(credentialStats.credentials.some(item => item.source_key?.startsWith('provider:'))).toBe(true)
+    expect(credentialStats.credentials.every(item => item.total_count === item.success_count + item.failure_count)).toBe(true)
     expect((await apiClient.fetchUsageEventModelFilterOptions()).models.length).toBeGreaterThan(0)
     expect((await apiClient.fetchUsageEventSourceFilterOptions()).sources.length).toBeGreaterThan(0)
     expect((await apiClient.fetchUsageIdentities()).identities.length).toBeGreaterThan(0)

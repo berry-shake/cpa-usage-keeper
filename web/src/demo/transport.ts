@@ -520,6 +520,7 @@ export function createDemoTransport(clock: () => number = Date.now, options: Dem
         return json({ generated_at: iso(clock()), timezone: DEMO_TIMEZONE, items: [] } satisfies SubscriptionQuotaAnalysisResponse)
       }
       if (method === 'GET' && path === '/usage/events') return json(data.page(p))
+      if (method === 'GET' && path === '/usage/credentials') return json(data.credentials(p))
       if (method === 'GET' && path === '/usage/events/live') return live(p, signal)
       if (method === 'GET' && path === '/usage/events/filters/models') return json({ models: distinct(data.all().map(e => e.model)).sort() } satisfies UsageEventModelFilterOptionsResponse)
       if (method === 'GET' && path === '/usage/events/filters/sources') {
@@ -831,7 +832,11 @@ export function createDemoTransport(clock: () => number = Date.now, options: Dem
         return json({ models: [...prices.values()], config_revision: ++revision } satisfies PricingSyncApplyResponse)
       }
       return error(`Unsupported demo endpoint: ${method} ${path}`, 501)
-    } catch (e) { if (e instanceof Error && e.message === 'invalid range') return error('Invalid range', 400); throw e }
+    } catch (e) {
+      if (e instanceof Error && e.message === 'invalid range') return error('Invalid range', 400)
+      if (e instanceof Error && e.message === 'unbackfilled credential cost') return error('list usage credential stats failed', 500)
+      throw e
+    }
   }
   return { request, data, close: logout }
 }

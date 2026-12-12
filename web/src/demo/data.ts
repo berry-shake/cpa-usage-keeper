@@ -4,6 +4,7 @@ import { generateSamples, type Sample } from './scenario'
 import { decimal, priceEvent } from './pricing'
 import { DEMO_TIMEZONE, dayStart, parseDay } from './timezone'
 import type { AnalysisLatencyDiagnostics, AnalysisResponse, ModelPricingConfig, OverviewRealtimeBlock, UsageActivityResponse, UsageComparisonItem, UsageEvent, UsageEventsResponse, UsageIdentityModel, UsageIdentityModelsRange, UsageIdentityModelsResponse, UsageIdentityModelTotals, UsageOverviewComparisons, UsageOverviewResponse } from '@/lib/types'
+import type { UsageCredential, UsageCredentialModel, UsageCredentialsResponse } from '@/lib/types'
 export interface DemoEvent extends UsageEvent { id: string; keyId: string; identityId: string; authType: number; time: number }
 export interface Bounds { start: number; end: number; exclusive: boolean }
 export type DemoViewerKey = boolean | string
@@ -74,6 +75,24 @@ const totals = (rows: DemoEvent[]) => ({
   cache_creation_tokens: sum(rows, e => e.tokens.cache_creation_tokens), total_tokens: sum(rows, e => e.tokens.total_tokens),
   cost_usd: decimal(sum(rows, e => e.cost_usd ?? 0)), cost_available: rows.every(e => e.cost_available),
 })
+
+type CredentialTotals = Required<Omit<UsageCredentialModel, 'model'>>
+const credentialCountFields = ['success_count', 'failure_count', 'total_count', 'input_tokens', 'output_tokens', 'reasoning_tokens', 'cached_tokens', 'cache_read_tokens', 'cache_creation_tokens', 'total_tokens', 'total_cost'] as const
+const credentialTotals = (rows: DemoEvent[]): CredentialTotals => {
+  // Keep persisted event prices, including explicit unavailable/zero prices.
+  // Missing or invalid costs must not silently become a known zero total.
+  if (rows.some(e => e.cost_usd == null || e.cost_available == null || !Number.isFinite(e.cost_usd))) {
+    throw new Error('unbackfilled credential cost')
+  }
+  const value = totals(rows)
+  return {
+    success_count: value.requests - value.failures, failure_count: value.failures, total_count: value.requests,
+    input_tokens: value.input_tokens, output_tokens: value.output_tokens, reasoning_tokens: value.reasoning_tokens,
+    cached_tokens: value.cache_read_tokens, cache_read_tokens: value.cache_read_tokens,
+    cache_creation_tokens: value.cache_creation_tokens, total_tokens: value.total_tokens,
+    total_cost: value.cost_usd, cost_available: value.cost_available,
+  }
+}
 
 // 所有页面共享这一条会话时间线；仅在请求或 SSE 唤醒时按经过时间补齐记录。
 export class DemoData {
@@ -231,6 +250,62 @@ export class DemoData {
     const now = this.clock()
     const all = this.all()
     return this.filterEvents(all, this.queryBounds(params, now), params, viewerKey)
+  }
+  credentials(params: URLSearchParams): UsageCredentialsResponse {
+    // The real credentials endpoint accepts only time and API-key scope, not
+    // the model/source/result filters used by the request-events endpoint.
+    const scope = new URLSearchParams()
+    for (const key of ['range', 'unit', 'start', 'end', 'api_key_id']) {
+      const value = params.get(key)
+      if (value !== null) scope.set(key, value.trim())
+    }
+    const groups = new Map<string, { identityId: string; model: string; failed: boolean; rows: DemoEvent[] }>()
+    for (const event of this.query(scope)) {
+      if (!demoIdentityById.has(event.identityId)) continue
+      const model = event.model.trim() || 'unknown'
+      const key = JSON.stringify([event.identityId, model, event.failed])
+      let group = groups.get(key)
+      if (!group) {
+        group = { identityId: event.identityId, model, failed: event.failed, rows: [] }
+        groups.set(key, group)
+      }
+      group.rows.push(event)
+    }
+    const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
+    // Match the backend's normalized dimension-group order before folding
+    // credential buckets; deleted identities still resolve historical events.
+    const ordered = [...groups.values()].sort((a, b) => b.rows.length - a.rows.length
+      || compare(a.identityId, b.identityId) || compare(a.model, b.model) || Number(a.failed) - Number(b.failed))
+    const buckets = new Map<string, Omit<UsageCredential, keyof CredentialTotals | 'models'> & CredentialTotals & { models: Array<UsageCredentialModel & CredentialTotals> }>()
+    for (const group of ordered) {
+      const identity = demoIdentityById.get(group.identityId)!
+      const sourceKey = `${identity.authType === 1 ? 'auth' : 'provider'}:${identity.id}`
+      let bucket = buckets.get(sourceKey)
+      if (!bucket) {
+        let source = identity.id
+        if (identity.authType === 2) {
+          const alias = (this.identityLabels.get(identity.id) || '').trim()
+          source = alias && !alias.includes(identity.id) && !/sk-|aiza|cr[_-]/i.test(alias)
+            ? alias : identity.provider || identity.type
+          if (!source.includes('(') && [identity.provider, identity.type].some(value => value.toLowerCase() === source.toLowerCase())) {
+            source += `(${identity.id.slice(0, 8)})`
+          }
+        }
+        bucket = { source, source_type: identity.type || identity.provider, source_key: sourceKey, ...credentialTotals([]), models: [] }
+        buckets.set(sourceKey, bucket)
+      }
+      let model = bucket.models.find(value => value.model === group.model)
+      if (!model) { model = { model: group.model, ...credentialTotals([]) }; bucket.models.push(model) }
+      const value = credentialTotals(group.rows)
+      for (const target of [bucket, model]) {
+        for (const key of credentialCountFields) target[key] += value[key]
+        target.total_cost = decimal(target.total_cost)
+        target.cost_available &&= value.cost_available
+      }
+    }
+    const credentials = [...buckets.values()]
+    for (const bucket of credentials) bucket.models.sort((a, b) => b.total_count - a.total_count || compare(a.model, b.model))
+    return { credentials }
   }
   private pageFromFiltered(params: URLSearchParams, filtered: DemoEvent[]): UsageEventsResponse {
     const rows = filtered.slice().reverse(), size = Math.min(200, Math.max(1, Number(params.get('page_size')) || 50)), page = Math.max(1, Number(params.get('page')) || 1)
