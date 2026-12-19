@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+
 	"cpa-usage-keeper/internal/entities"
 	"cpa-usage-keeper/internal/service"
 	"github.com/gin-gonic/gin"
@@ -17,4 +19,16 @@ func loadUsageResolutionData(
 	}
 
 	return usageIdentityProvider.ListUsageIdentities(c.Request.Context())
+}
+
+// loadUsageIdentityResolver 加载包含历史已删除记录的身份解析器，使已删除来源保留品牌图标与别名。
+func loadUsageIdentityResolver(ctx context.Context, usageIdentityProvider service.UsageIdentityProvider) (usageIdentityResolver, error) {
+	if usageIdentityProvider == nil {
+		return usageIdentityResolver{}, nil
+	}
+	identities, err := usageIdentityProvider.ListUsageIdentities(ctx)
+	if err != nil {
+		return usageIdentityResolver{}, err
+	}
+	return newUsageIdentityResolverIncludingDeleted(identities), nil
 }
