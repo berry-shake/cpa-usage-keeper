@@ -132,17 +132,18 @@ type usageSessionAggregateRow struct {
 }
 
 // SQL 使用普通 SUM/CASE/GROUP BY，避免读取完整执行明细；分块合并 sum/count 后再计算均值。
+// 绑定 math.MaxFloat64，避免 SQLite 将其十进制字面量解析成正无穷，导致边界检查失效。
 const usageSessionAggregateColumns = `auth_type, auth_index, provider, source, model, COALESCE(model_alias, '') AS model_alias,
  COUNT(*) AS total_count, SUM(CASE WHEN failed THEN 1 ELSE 0 END) AS failed_count,
- SUM(CASE WHEN latency_ms >= 0 AND latency_ms <= 1.7976931348623157e308 THEN latency_ms ELSE 0 END) AS latency_sum_ms,
- SUM(CASE WHEN latency_ms >= 0 AND latency_ms <= 1.7976931348623157e308 THEN 1 ELSE 0 END) AS latency_sample_count,
- SUM(CASE WHEN ttft_ms > 0 AND ttft_ms <= 1.7976931348623157e308 THEN ttft_ms ELSE 0 END) AS ttft_sum_ms,
- SUM(CASE WHEN ttft_ms > 0 AND ttft_ms <= 1.7976931348623157e308 THEN 1 ELSE 0 END) AS ttft_sample_count,
+ SUM(CASE WHEN latency_ms >= 0 AND latency_ms <= @maxFloat THEN latency_ms ELSE 0 END) AS latency_sum_ms,
+ SUM(CASE WHEN latency_ms >= 0 AND latency_ms <= @maxFloat THEN 1 ELSE 0 END) AS latency_sample_count,
+ SUM(CASE WHEN ttft_ms > 0 AND ttft_ms <= @maxFloat THEN ttft_ms ELSE 0 END) AS ttft_sum_ms,
+ SUM(CASE WHEN ttft_ms > 0 AND ttft_ms <= @maxFloat THEN 1 ELSE 0 END) AS ttft_sample_count,
  SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(reasoning_tokens) AS reasoning_tokens,
  SUM(cache_read_tokens) AS cache_read_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens, SUM(total_tokens) AS total_tokens,
  SUM(CASE WHEN cost_available THEN cost_usd ELSE 0 END) AS known_cost_usd,
  SUM(CASE WHEN NOT cost_available THEN 1 ELSE 0 END) AS unpriced_count,
- SUM(CASE WHEN cost_usd IS NULL OR cost_available IS NULL OR cost_usd > 1.7976931348623157e308 OR cost_usd < -1.7976931348623157e308 THEN 1 ELSE 0 END) AS invalid_cost_count`
+ SUM(CASE WHEN cost_usd IS NULL OR cost_available IS NULL OR cost_usd NOT BETWEEN -@maxFloat AND @maxFloat THEN 1 ELSE 0 END) AS invalid_cost_count`
 
 func aggregateUsageSession(db *gorm.DB, g dto.UsageSessionMembers, upper int64, result *dto.UsageSessionRecord) error {
 	result.SubagentCount = int64(max(0, len(g.SessionIDs)-1))
@@ -150,7 +151,12 @@ func aggregateUsageSession(db *gorm.DB, g dto.UsageSessionMembers, upper int64, 
 	models := make(map[string]*dto.UsageSessionModel)
 	for from := 0; from < len(g.SessionIDs); from += usageSessionSelectBatchSize {
 		var rows []usageSessionAggregateRow
-		if err := usageSessionMemberQuery(db, g.APIGroupKey, g.SessionIDs[from:min(from+usageSessionSelectBatchSize, len(g.SessionIDs))], upper).Select(usageSessionAggregateColumns).Group("auth_type,auth_index,provider,source,model,COALESCE(model_alias, '')").Scan(&rows).Error; err != nil {
+		batch := g.SessionIDs[from:min(from+usageSessionSelectBatchSize, len(g.SessionIDs))]
+		err := usageSessionMemberQuery(db, g.APIGroupKey, batch, upper).
+			Select(usageSessionAggregateColumns, sql.Named("maxFloat", math.MaxFloat64)).
+			Group("auth_type,auth_index,provider,source,model,COALESCE(model_alias, '')").
+			Scan(&rows).Error
+		if err != nil {
 			return fmt.Errorf("aggregate session metrics: %w", err)
 		}
 		for _, row := range rows {

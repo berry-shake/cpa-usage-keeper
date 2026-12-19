@@ -105,3 +105,42 @@ func TestUsageSessionsInvalidPersistedCostsAreErrors(t *testing.T) {
 		t.Fatal("NULL availability must not become known zero")
 	}
 }
+
+func TestUsageSessionsAcceptFiniteCostLimits(t *testing.T) {
+	db := openTestDatabase(t)
+	upper := insertSessionEvents(t, db, sessionEvent("a", "root", "", "2026-11-10T00:00:00Z"))
+	for _, cost := range []float64{math.MaxFloat64, -math.MaxFloat64} {
+		if err := db.Exec("UPDATE usage_events SET cost_usd = ?", cost).Error; err != nil {
+			t.Fatal(err)
+		}
+		page, err := repository.ListUsageSessionsWithFilter(db, sessionFilter(upper))
+		if err != nil {
+			t.Fatalf("finite cost %g: %v", cost, err)
+		}
+		if len(page.Sessions) != 1 || page.Sessions[0].Metrics.KnownCostUSD != cost {
+			t.Fatalf("expected one session with cost %g, got %+v", cost, page.Sessions)
+		}
+	}
+}
+
+func TestUsageSessionsIgnoreInfiniteTimings(t *testing.T) {
+	db := openTestDatabase(t)
+	root := sessionEvent("a", "root", "", "2026-11-10T00:00:00Z")
+	root.LatencyMS = 30
+	root.TTFTMS = new(int64(10))
+	upper := insertSessionEvents(t, db, root, sessionEvent("a", "child", "root", "2026-11-10T00:01:00Z"))
+	if err := db.Exec("UPDATE usage_events SET latency_ms = ?, ttft_ms = ? WHERE id = ?", math.Inf(1), math.Inf(1), upper).Error; err != nil {
+		t.Fatal(err)
+	}
+	page, err := repository.ListUsageSessionsWithFilter(db, sessionFilter(upper))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Sessions) != 1 {
+		t.Fatalf("got %d sessions, want 1", len(page.Sessions))
+	}
+	m := page.Sessions[0].Metrics
+	if m.TotalCount != 2 || m.LatencySampleCount != 1 || m.LatencySumMS != 30 || m.TTFTSampleCount != 1 || m.TTFTSumMS != 10 {
+		t.Fatalf("infinite timings must not affect sample counts or sums: %+v", m)
+	}
+}
