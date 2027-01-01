@@ -25,12 +25,12 @@ func (c *Client) CheckMinimumVersion(ctx context.Context) (bool, error) {
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, versionCheckTimeout)
 	defer cancel()
-	// CPA 8.0.12 保留的轻量只读 debug 接口同样携带版本头，无需枚举凭证。
+	// v8 的 debug 字段从 CPA 8.0.12 起即可读取，8.2.0 已移除旧版探测路由。
 	// 只发一次请求；不追随重定向，也不读取或输出响应正文。
 	client := *c.httpClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	probe := func() (string, error) {
-		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, c.baseURL+"/v0/management/debug", nil)
+		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, c.baseURL+cpaManagementDebugEndpoint, nil)
 		if err != nil {
 			return "", err
 		}

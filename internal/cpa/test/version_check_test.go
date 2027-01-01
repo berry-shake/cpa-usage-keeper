@@ -21,6 +21,7 @@ func TestMinimumVersionUsesOnlyExplicitReleaseEvidence(t *testing.T) {
 		{"below_minimum", "8.0.11", 200, false, true},
 		{"minimum", "v8.0.12", 200, true, false},
 		{"newer", "8.1.0", 200, true, false},
+		{"v8_only_management", "v8.2.0", 200, true, false},
 		{"next_major", "v9.0.0", 200, true, false},
 		{"old_failure", "v8.0.11", 503, false, true},
 		{"unknown_success", "", 200, false, false},
@@ -29,6 +30,7 @@ func TestMinimumVersionUsesOnlyExplicitReleaseEvidence(t *testing.T) {
 		{"malformed", "v7.1", 200, false, false},
 		{"overflow", "18446744073709551616.0.0", 200, false, false},
 		{"generic_404", "", 404, false, false},
+		{"unauthorized_without_version", "", 401, false, false},
 		{"gateway_failure", "", 502, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -36,9 +38,9 @@ func TestMinimumVersionUsesOnlyExplicitReleaseEvidence(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests++
 				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer private-key" {
-					t.Errorf("incorrect diagnostic request: method=%s auth=%q", r.Method, r.Header.Get("Authorization"))
+					t.Errorf("incorrect diagnostic method or authorization: method=%s", r.Method)
 				}
-				if r.URL.Path != "/base/v0/management/debug" || r.URL.RawQuery != "" {
+				if r.URL.Path != "/base/v8/management/config/observability/logs/debug" || r.URL.RawQuery != "" {
 					t.Errorf("unexpected diagnostic path: %s", r.URL)
 				}
 				w.Header().Set("X-CPA-VERSION", tc.version)

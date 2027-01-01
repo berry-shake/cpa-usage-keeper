@@ -18,7 +18,7 @@ import (
 
 // 无论上游版本或可用性如何，旧库都应完成迁移，并通过业务 HTTP 读取本地历史。
 func TestPricingLegacyStartupKeepsHistoryAvailableWithoutCPAVersionGate(t *testing.T) {
-	for _, scenario := range []string{"old_release", "supported", "unknown", "authentication_failure", "unreachable", "slow"} {
+	for _, scenario := range []string{"old_release", "supported", "v8_only", "unknown", "authentication_failure", "unreachable", "slow"} {
 		t.Run(scenario, func(t *testing.T) {
 			cfg := pricingRuntimeConfig(t)
 			originalHooks := logrus.StandardLogger().ReplaceHooks(make(logrus.LevelHooks))
@@ -27,9 +27,14 @@ func TestPricingLegacyStartupKeepsHistoryAvailableWithoutCPAVersionGate(t *testi
 			var probes atomic.Int32
 			probeStarted := make(chan struct{})
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/v0/management/debug" {
+				if r.Method == http.MethodGet && r.URL.Path == "/v8/management/config/observability/logs/debug" {
 					if probes.Add(1) == 1 {
 						close(probeStarted)
+					}
+					if scenario == "v8_only" {
+						w.Header().Set("X-CPA-VERSION", "v8.2.0")
+						_, _ = w.Write([]byte("false"))
+						return
 					}
 					if scenario == "slow" {
 						<-r.Context().Done()
